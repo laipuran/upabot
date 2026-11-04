@@ -15,7 +15,7 @@ sudo -n true
 mkdir -p astrbot/data/plugins
 touch astrbot/.astrbot
 # Linking a plugin does not override its saved feature switches or allowlists.
-for plugin in music_converter device_commands taboo electricity voice_tool qq_reaction_listener; do
+for plugin in music_converter device_commands taboo electricity voice_tool qq_reaction_listener github_pr; do
     name="astrbot_plugin_${plugin}"
     target="$ROOT/astrbot/data/plugins/$name"
     if [[ -d "$target" && ! -L "$target" ]]; then

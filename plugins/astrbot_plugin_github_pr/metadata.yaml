@@ -1,0 +1,8 @@
+name: astrbot_plugin_github_pr
+display_name: GitHub PR
+desc: 接收 GitHub Webhook，在群聊通知 PR 提交、评审请求、评论和合并进度。
+version: v0.1.0
+author: duckran
+support_platforms:
+  - aiocqhttp
+astrbot_version: ">=4.29.3,<5"

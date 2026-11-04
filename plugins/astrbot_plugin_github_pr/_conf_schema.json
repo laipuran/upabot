@@ -1,0 +1,9 @@
+{
+  "webhook_secret": {
+    "description": "GitHub Webhook Secret",
+    "type": "string",
+    "default": "",
+    "obvious_hint": true,
+    "hint": "必须设置为随机密钥，并在所有 GitHub 仓库的 Webhook 设置中使用相同密钥。未设置时插件不会启动。"
+  }
+}

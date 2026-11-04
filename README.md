@@ -6,6 +6,7 @@
 - 私聊 `/upa status` 查询设备状态。
 - 私聊 `/taboo`（别名 `/tb`）注册关键词，群内命中时私信发送最近聊天记录图片。
 - `/电费`（别名 `/elec`）交互选房，按私聊/群聊绑定房间，查询电费并配置低余额报警。详见[电费插件](docs/electricity.md)。
+- GitHub PR Webhook 通知：群聊绑定一个或多个仓库，接收 PR 提交、requested review、评论、评审和合并进展。详见[GitHub PR 插件](docs/github-pr.md)。
 
 AI 聊天、模型、人格和唤醒方式由 AstrBot WebUI 管理；未配置模型时也可以使用上述功能。本阶段不额外实现音乐分享的 LLM 上下文。
 
@@ -13,7 +14,7 @@ AI 聊天、模型、人格和唤醒方式由 AstrBot WebUI 管理；未配置�
 
 戳一戳和消息贴表情由 **QQ Interaction Memory** 提供：支持互动上下文、被戳文字回复，以及独立开关的主动戳人和贴表情工具。主动动作开启后，群白名单留空允许所有群，填写后仅允许指定群；关闭时全部禁止。表情表只在本地查找，不整表注入上下文。部署脚本包含此插件，总开关默认关闭；服务器的具体开关在 WebUI 管理，详见[QQ 互动指南](docs/qq-interactions.md)。
 
-四个业务分别由 **Music Converter**、**Device Commands**、**Taboo**、**Electricity** 插件提供，可以在 AstrBot 中独立启停和重载，各自管理依赖和资源。电费插件仅保存对话绑定、报警设置和去重状态，余额数据直接查询后端，不另建缓存。
+五个业务分别由 **Music Converter**、**Device Commands**、**Taboo**、**Electricity**、**GitHub PR** 插件提供，可以在 AstrBot 中独立启停和重载，各自管理依赖和资源。电费插件仅保存对话绑定、报警设置和去重状态，余额数据直接查询后端，不另建缓存。
 
 ## 快速开始
 
@@ -27,7 +28,7 @@ bash scripts/install-host.sh
 
 先安装 uv 并准备 `.env`，完整步骤见[部署指南](docs/deploy.md)。AstrBot 及插件在宿主机运行，由 `duckbot-astrbot.service` 管理；NapCat 保留在原容器。NapCat 连接宿主机 Docker 网桥上的 OneBot 服务，例如 `ws://172.19.0.1:6199/ws`（以实际网络网关为准）。
 
-`docker-compose.napcat.yml` 只管理 NapCat，`duckbot-qq` 网络需保留。旧核心配置改名为 `docker-compose.legacy.yml`，仅供回退，不要与裸机服务同时启动。
+`docker-compose.napcat.yml` 只管理 NapCat，`duckbot-qq` 网络需保留。AstrBot 核心和插件由 `scripts/deploy.sh` 部署到宿主机，不再使用核心 Compose 文件。
 
 从旧核心容器迁移时，按[部署指南](docs/deploy.md)先备份、停止旧核心，再复用 `astrbot/data`；不重建 NapCat，不覆盖账号配置。
 
@@ -65,7 +66,6 @@ Agent 兼容测试中有两条标记为 `expectedFailure` 的上游缺陷用例�
 ## 项目结构
 
 ```
-docker-compose.legacy.yml # 旧核心容器配置，仅供回退
 docker-compose.napcat.yml # duckbot-napcat：仅 QQ 接入
 .env                     # 环境变量
 napcat/config/           # NapCat 配置
@@ -75,7 +75,8 @@ plugins/
   ├── astrbot_plugin_taboo/           # /tb、持久化、分群缓存和图片通知
   ├── astrbot_plugin_electricity/     # /elec、交互选房、查询和低余额报警
   ├── astrbot_plugin_voice_tool/      # speak 工具、会话 TTS、语音发送和临时文件清理
-  └── astrbot_plugin_qq_reaction_listener/ # 互动上下文、被戳回复、戳/贴工具
+  ├── astrbot_plugin_qq_reaction_listener/ # 互动上下文、被戳回复、戳/贴工具
+  └── astrbot_plugin_github_pr/       # /gh、群聊仓库绑定和 GitHub PR Webhook
 astrbot/data/            # AstrBot 运行数据（不提交）
 tests/                   # 单元测试
 scripts/deploy.sh        # 远端拉取 main 并部署裸机核心

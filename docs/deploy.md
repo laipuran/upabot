@@ -22,7 +22,9 @@ bash scripts/install-host.sh
 
 安装脚本使用 `uv sync --locked --no-dev --group runtime --python 3.12`，uv 必要时下载 Python。运行依赖包含现有 Edge TTS 提供商所需的 `edge-tts`，宿主机还需 FFmpeg 和中文字体。无法直连 PyPI/GitHub 时，在安装命令的环境中配置可用的 `HTTPS_PROXY`，不要提交代理凭据。安装失败会中止，不会自动更新锁文件。树莓派首次冷启动可能超过一分钟，健康检查最多等待 180 次。
 
-插件以符号链接放到 `astrbot/data/plugins/`，部署 Music Converter、Device Commands、Taboo、Electricity、Voice Tool、QQ Interaction Memory。安装脚本不覆盖已保存的开关与白名单；QQ 互动插件的发行默认总开关和主动动作开关均关闭，具体功能在 WebUI 控制。主动动作开启后，群白名单为空允许所有群，非空仅允许指定群；冷却、限频、目标和会话权限校验仍生效。遇到同名非空目录时安装脚本拒绝覆盖，需人工核对。不要在 WebUI 更新或卸载这些本地插件。
+插件以符号链接放到 `astrbot/data/plugins/`，部署 Music Converter、Device Commands、Taboo、Electricity、Voice Tool、QQ Interaction Memory 和 GitHub PR。安装脚本不覆盖已保存的开关与白名单；QQ 互动插件的发行默认总开关和主动动作开关均关闭，具体功能在 WebUI 控制。主动动作开启后，群白名单为空允许所有群，非空仅允许指定群；冷却、限频、目标和会话权限校验仍生效。遇到同名非空目录时安装脚本拒绝覆盖，需人工核对。不要在 WebUI 更新或卸载这些本地插件。
+
+GitHub PR 插件通过宿主机的 8080 端口接收 Webhook。首次安装后，在 AstrBot WebUI 的插件配置中设置 `webhook_secret`，再重载插件或重启核心；空密钥时插件会拒绝启动。配置 HTTPS 反向代理，将 `/github/webhook` 转发到 `http://127.0.0.1:8080/github/webhook`，并用防火墙限制 8080 的直接访问。不要把未加密的 Webhook 端口直接暴露到公网。群绑定命令、GitHub 事件选择和签名配置见[GitHub PR 插件指南](github-pr.md)。
 
 如果是新装 NapCat：按 `.env.example` 配置账号与管理面板，创建 `duckbot-qq` 外部网络，再使用 `docker-compose.napcat.yml` 显式拉取和启动。已有 NapCat 不执行这一步。
 
@@ -91,6 +93,6 @@ sudo journalctl -u duckbot-astrbot -f
 
 ## 回退
 
-部署失败时不要启动双核心。先停裸机服务，再恢复停机备份中的配置、原 `.env` 和 NapCat 连接地址。仍保留旧容器时可恢复它的重启策略并启动；已清理时使用 `docker-compose.legacy.yml`（显式拉取原镜像后）重建旧核心。插件符号链接指向宿主机绝对路径，容器回退前需要还原旧插件空挂载点/目录，避免悬空链接。不得同时运行裸机服务与旧核心容器，也不要删除数据来解决启动错误。
+部署失败时不要启动第二套 AstrBot。先停止 `duckbot-astrbot.service`，恢复停机备份中的代码、`.env`、`astrbot/data/` 和 NapCat 连接地址，再运行 `bash scripts/install-host.sh`。核心使用宿主机部署，不再提供核心 Compose 回退文件；NapCat 容器和登录态不在本次核心回退范围内。
 
 NapCat 的显式维护仍仅使用 `docker compose -f docker-compose.napcat.yml ...`，与核心部署分开。

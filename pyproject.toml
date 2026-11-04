@@ -4,6 +4,7 @@ version = "0.2.0"
 description = "DuckBot business plugins for AstrBot and NapCat"
 requires-python = ">=3.12"
 dependencies = [
+    "aiohttp>=3.11,<4",
     "httpx>=0.28.1,<0.29",
     "aiosqlite>=0.21,<1",
     "pillow>=11.2.1,<14",
