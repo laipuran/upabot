@@ -1,3 +1,5 @@
+import asyncio
+import base64
 import hashlib
 import hmac
 import json
@@ -5,12 +7,14 @@ from pathlib import Path
 
 from aiohttp import web
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
+from astrbot.api.message_components import Image
 from astrbot.api.star import Context, Star
 from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.utils.astrbot_path import get_astrbot_data_path
 
 from .github import format_webhook, normalize_repository
+from .image_gen import render_label
 from .store import Store
 
 WEBHOOK_PORT = 8080
@@ -60,9 +64,7 @@ class GitHubPRPlugin(Star):
     async def receive_webhook(self, request: web.Request):
         body = await request.read()
         signature = request.headers.get("X-Hub-Signature-256", "")
-        expected = "sha256=" + hmac.new(
-            self.secret.encode(), body, hashlib.sha256
-        ).hexdigest()
+        expected = "sha256=" + hmac.new(self.secret.encode(), body, hashlib.sha256).hexdigest()
         if not hmac.compare_digest(signature, expected):
             return web.Response(status=401, text="Invalid signature")
 
@@ -77,24 +79,46 @@ class GitHubPRPlugin(Star):
             return web.Response(status=400, text="Invalid payload")
 
         event_type = request.headers.get("X-GitHub-Event", "")
-        message = format_webhook(event_type, data)
-        if message is None:
+        notification = format_webhook(event_type, data)
+        if notification is None:
             return web.Response(text="Ignored")
-        repository = data.get("repository", {}).get("full_name", "")
         try:
-            repo = normalize_repository(repository)
+            repo = normalize_repository(notification.repository)
         except ValueError:
             return web.Response(text="Ignored")
 
         failed = False
-        for platform, group_id in await self.store.targets(repo):
+        labels: dict[str, str | None] = {}
+        repository = notification.repository.strip()
+        short_name = repository.split("/", 1)[1]
+        details = "\n".join(part for part in (notification.body, notification.url) if part)
+        for platform, group_id, needs_owner in await self.store.targets(repo):
             target = str(MessageSession(platform, MessageType.GROUP_MESSAGE, group_id))
             if await self.store.was_delivered(delivery_id, target):
                 continue
             try:
-                sent = await self.context.send_message(
-                    target, MessageChain().message(message)
-                )
+                name = repository if needs_owner else short_name
+                reference = f"{name}#{notification.number}"
+                if reference not in labels:
+                    try:
+                        png = await asyncio.to_thread(
+                            render_label, notification.event, reference, notification.actor
+                        )
+                    except OSError as exc:
+                        self.logger.warning("Could not render GitHub PR label: %s", exc)
+                        labels[reference] = None
+                    else:
+                        labels[reference] = base64.b64encode(png).decode("ascii")
+
+                chain = MessageChain(use_t2i_=False, use_markdown_=False)
+                if label := labels[reference]:
+                    chain.chain.append(Image.fromBase64(label))
+                    if details:
+                        chain.message(details)
+                else:
+                    heading = f"{reference} · {notification.actor} {notification.event}"
+                    chain.message(f"{heading}\n{details}" if details else heading)
+                sent = await self.context.send_message(target, chain)
                 if not sent:
                     raise RuntimeError(f"AstrBot could not route message to {target}")
                 await self.store.mark_delivered(delivery_id, target)

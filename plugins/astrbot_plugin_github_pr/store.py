@@ -49,15 +49,21 @@ class Store:
                 rows = await cursor.fetchall()
         return [row[0] for row in rows]
 
-    async def targets(self, repo: str) -> list[tuple[str, str]]:
+    async def targets(self, repo: str) -> list[tuple[str, str, bool]]:
+        """Return bound groups and whether each needs the owner to identify the repo."""
         async with aiosqlite.connect(self.path) as db:
             async with db.execute(
-                "SELECT platform, group_id FROM bindings WHERE repo = ? "
-                "ORDER BY platform, group_id",
-                (repo,),
+                "SELECT binding.platform, binding.group_id, EXISTS ("
+                "SELECT 1 FROM bindings AS other "
+                "WHERE other.platform = binding.platform AND other.group_id = binding.group_id "
+                "AND other.repo != binding.repo "
+                "AND substr(other.repo, instr(other.repo, '/') + 1) = ?"
+                ") FROM bindings AS binding WHERE binding.repo = ? "
+                "ORDER BY binding.platform, binding.group_id",
+                (repo.split("/", 1)[1], repo),
             ) as cursor:
                 rows = await cursor.fetchall()
-        return [(row[0], row[1]) for row in rows]
+        return [(platform, group_id, bool(needs_owner)) for platform, group_id, needs_owner in rows]
 
     async def was_delivered(self, delivery_id: str, target: str) -> bool:
         async with aiosqlite.connect(self.path) as db:

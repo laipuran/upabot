@@ -1,7 +1,18 @@
 import re
+from dataclasses import dataclass
 
 REPOSITORY_PATTERN = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 COMMENT_LIMIT = 300
+
+
+@dataclass(frozen=True)
+class Notification:
+    repository: str
+    number: int | str
+    event: str
+    actor: str
+    body: str
+    url: str
 
 
 def normalize_repository(value: str) -> str:
@@ -11,115 +22,90 @@ def normalize_repository(value: str) -> str:
     return value.casefold()
 
 
-def format_webhook(event_type: str, data: dict) -> str | None:
-    """Render only PR lifecycle events worth notifying a bound group about."""
+def format_webhook(event_type: str, data: dict) -> Notification | None:
+    """Extract the fields needed for a compact notification."""
     repository = data.get("repository", {}).get("full_name")
     if not isinstance(repository, str) or not repository:
         return None
 
+    actor = (data.get("sender") or {}).get("login")
+    action = data.get("action")
+    pull_request = data.get("pull_request") or {}
+
     if event_type == "pull_request":
-        pull_request = data.get("pull_request") or {}
-        action = data.get("action")
-        messages = {
-            "opened": "已提交",
-            "reopened": "已重新打开",
-            "synchronize": "有新提交",
-            "ready_for_review": "已准备好评审",
-            "converted_to_draft": "已转为草稿",
-        }
-        if action == "review_requested":
-            reviewer = data.get("requested_reviewer") or {}
-            team = data.get("requested_team") or {}
-            requested = reviewer.get("login") or team.get("name") or team.get("slug")
-            status = f"请求评审：{requested}" if requested else "请求评审"
-        elif action == "review_request_removed":
-            reviewer = data.get("requested_reviewer") or {}
-            team = data.get("requested_team") or {}
-            requested = reviewer.get("login") or team.get("name") or team.get("slug")
-            status = f"已取消评审请求：{requested}" if requested else "已取消评审请求"
-        elif action == "closed":
-            status = "已合并" if pull_request.get("merged") else "已关闭"
-        else:
-            status = messages.get(action)
-        if status is None:
+        return _lifecycle_notification(repository, pull_request, action, actor, data)
+    if event_type == "issue_comment" and action == "created":
+        pull_request = data.get("issue") or {}
+        if not pull_request.get("pull_request"):
             return None
-        return _pull_request_message(
-            repository,
-            pull_request,
-            status,
-            data.get("sender", {}).get("login"),
-        )
-
-    if event_type == "issue_comment":
-        issue = data.get("issue") or {}
-        if not issue.get("pull_request") or data.get("action") != "created":
-            return None
+        event = "评论了 PR"
         comment = data.get("comment") or {}
-        return _comment_message(
-            repository,
-            issue,
-            "PR 评论",
-            comment,
-            data.get("sender", {}).get("login"),
-        )
-
-    if event_type == "pull_request_review_comment":
-        if data.get("action") != "created":
-            return None
-        return _comment_message(
-            repository,
-            data.get("pull_request") or {},
-            "代码行评论",
-            data.get("comment") or {},
-            data.get("sender", {}).get("login"),
-        )
-
-    if event_type == "pull_request_review":
-        if data.get("action") != "submitted":
-            return None
-        review = data.get("review") or {}
-        state = {
-            "approved": "已批准",
+    elif event_type == "pull_request_review_comment" and action == "created":
+        event = "评论了代码"
+        comment = data.get("comment") or {}
+    elif event_type == "pull_request_review" and action == "submitted":
+        comment = data.get("review") or {}
+        event = {
+            "approved": "批准了 PR",
             "changes_requested": "要求修改",
-            "commented": "已提交评审意见",
-        }.get(review.get("state"), "已提交评审")
-        return _comment_message(
-            repository,
-            data.get("pull_request") or {},
-            state,
-            review,
-            data.get("sender", {}).get("login"),
-        )
+            "commented": "提交了评审意见",
+        }.get(comment.get("state"), "已提交评审")
+    else:
+        return None
 
-    return None
-
-
-def _pull_request_message(repository: str, pull_request: dict, status: str, actor: str | None):
-    number = pull_request.get("number") or "?"
-    title = pull_request.get("title") or "（无标题）"
-    author = (pull_request.get("user") or {}).get("login") or actor or "未知"
-    base = (pull_request.get("base") or {}).get("ref")
-    head = (pull_request.get("head") or {}).get("ref")
-    branches = f"\n分支：{head} → {base}" if head and base else ""
-    url = pull_request.get("html_url") or ""
-    return (
-        f"🔔 GitHub PR 进度\n仓库：{repository}\nPR #{number}：{title}\n"
-        f"状态：{status}\n提交者：{author}{branches}\n{url}"
-    ).rstrip()
-
-
-def _comment_message(
-    repository: str, pull_request: dict, event_name: str, comment: dict, actor: str | None
-):
-    number = pull_request.get("number") or "?"
-    title = pull_request.get("title") or "（无标题）"
-    author = actor or (comment.get("user") or {}).get("login") or "未知"
     body = " ".join(str(comment.get("body") or "").split())
+    if event == "提交了评审意见" and not body:
+        return None
     if len(body) > COMMENT_LIMIT:
         body = body[:COMMENT_LIMIT].rstrip() + "…"
-    excerpt = f"\n内容：{body}" if body else ""
     url = comment.get("html_url") or pull_request.get("html_url") or ""
-    return (
-        f"🔔 GitHub PR 进度\n仓库：{repository}\nPR #{number}：{title}\n"
-        f"事件：{event_name}\n用户：{author}{excerpt}\n{url}"
-    ).rstrip()
+    return Notification(
+        repository,
+        pull_request.get("number") or "?",
+        event,
+        actor or (comment.get("user") or {}).get("login") or "未知",
+        body,
+        url,
+    )
+
+
+def _lifecycle_notification(
+    repository: str, pull_request: dict, action: str | None, actor: str | None, data: dict
+) -> Notification | None:
+    event = {
+        "opened": "已提交",
+        "reopened": "已重新打开",
+        "synchronize": "有新提交",
+        "ready_for_review": "已准备好评审",
+        "converted_to_draft": "已转为草稿",
+        "review_requested": "请求评审",
+        "review_request_removed": "已取消评审请求",
+        "closed": "已合并" if pull_request.get("merged") else "已关闭",
+    }.get(action)
+    if event is None:
+        return None
+
+    body = ""
+    base = (pull_request.get("base") or {}).get("ref")
+    if action == "opened":
+        body = pull_request.get("title") or "（无标题）"
+        head = (pull_request.get("head") or {}).get("ref")
+        if head and base:
+            body += f"\n{head} → {base}"
+    elif event == "已合并" and base:
+        body = f"合并到 {base}"
+    elif action in {"review_requested", "review_request_removed"}:
+        reviewer = data.get("requested_reviewer") or {}
+        team = data.get("requested_team") or {}
+        requested = reviewer.get("login") or team.get("name") or team.get("slug")
+        if requested:
+            body = f"评审方：{requested}"
+
+    return Notification(
+        repository,
+        pull_request.get("number") or "?",
+        event,
+        actor or (pull_request.get("user") or {}).get("login") or "未知",
+        body,
+        pull_request.get("html_url") or "",
+    )

@@ -3,19 +3,35 @@ import hmac
 import json
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 from aiohttp.test_utils import TestClient, TestServer
-
+from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import AiocqhttpMessageEvent
+from PIL import Image
 from support import FakeEvent
 
 from plugins.astrbot_plugin_github_pr.github import format_webhook, normalize_repository
-from plugins.astrbot_plugin_github_pr.main import GitHubPRPlugin, WEBHOOK_PATH
+from plugins.astrbot_plugin_github_pr.image_gen import render_label
+from plugins.astrbot_plugin_github_pr.main import WEBHOOK_PATH, GitHubPRPlugin
 from plugins.astrbot_plugin_github_pr.store import Store
 
 
 class GitHubPRFormattingTests(unittest.TestCase):
+    def test_labels_fit_a_mobile_thumbnail(self):
+        for event, reference, actor in (
+            ("批准了 PR", "impl_os#24", "Badnuker"),
+            ("已取消评审请求", "owner/" + "long-repository-" * 6 + "#123456", "reviewer[bot]"),
+        ):
+            with self.subTest(reference=reference):
+                try:
+                    label = render_label(event, reference, actor)
+                except OSError as exc:
+                    self.skipTest(f"Chinese font unavailable: {exc}")
+                with Image.open(BytesIO(label)) as image:
+                    self.assertLessEqual(image.width, 2.5 * image.height)
+
     def test_repository_names_are_normalized_and_urls_are_rejected(self):
         self.assertEqual(normalize_repository("AstrBot/AstrBot "), "astrbot/astrbot")
         with self.assertRaises(ValueError):
@@ -35,8 +51,8 @@ class GitHubPRFormattingTests(unittest.TestCase):
             "sender": {"login": "maintainer"},
         }
         opened = format_webhook("pull_request", {**payload, "action": "opened"})
-        self.assertIn("状态：已提交", opened)
-        self.assertIn("feature → main", opened)
+        self.assertEqual(opened.event, "已提交")
+        self.assertEqual(opened.body, "Add feature\nfeature → main")
 
         requested = format_webhook(
             "pull_request",
@@ -46,7 +62,8 @@ class GitHubPRFormattingTests(unittest.TestCase):
                 "requested_reviewer": {"login": "reviewer"},
             },
         )
-        self.assertIn("请求评审：reviewer", requested)
+        self.assertEqual(requested.event, "请求评审")
+        self.assertEqual(requested.body, "评审方：reviewer")
 
         merged = format_webhook(
             "pull_request",
@@ -56,7 +73,24 @@ class GitHubPRFormattingTests(unittest.TestCase):
                 "pull_request": {**payload["pull_request"], "merged": True},
             },
         )
-        self.assertIn("状态：已合并", merged)
+        self.assertEqual(merged.event, "已合并")
+        self.assertEqual(merged.actor, "maintainer")
+        self.assertEqual(merged.body, "合并到 main")
+
+        closed = format_webhook("pull_request", {**payload, "action": "closed"})
+        self.assertEqual(closed.event, "已关闭")
+        self.assertEqual(closed.body, "")
+
+        merged_without_base = format_webhook(
+            "pull_request",
+            {
+                **payload,
+                "action": "closed",
+                "pull_request": {**payload["pull_request"], "merged": True, "base": None},
+            },
+        )
+        self.assertEqual(merged_without_base.event, "已合并")
+        self.assertEqual(merged_without_base.body, "")
 
     def test_comments_reviews_and_non_pr_issues(self):
         base = {
@@ -71,22 +105,32 @@ class GitHubPRFormattingTests(unittest.TestCase):
             "action": "created",
         }
         message = format_webhook("issue_comment", base)
-        self.assertIn("PR 评论", message)
-        self.assertIn("Looks good", message)
+        self.assertEqual(message.event, "评论了 PR")
+        self.assertEqual(message.body, "Looks good")
+        self.assertEqual(message.url, "https://example.test/comment/1")
         self.assertIsNone(format_webhook("issue_comment", {**base, "issue": {"number": 9}}))
 
-        review = format_webhook(
-            "pull_request_review",
-            {
-                "repository": base["repository"],
-                "pull_request": {"number": 9, "title": "A pull request"},
-                "review": {"state": "changes_requested", "body": "Please revise"},
-                "sender": {"login": "reviewer"},
-                "action": "submitted",
-            },
-        )
-        self.assertIn("要求修改", review)
-        self.assertIn("Please revise", review)
+        base = {
+            "repository": base["repository"],
+            "pull_request": {"number": 9, "title": "A pull request"},
+            "sender": {"login": "reviewer"},
+            "action": "submitted",
+        }
+        for state, body, expected_event in (
+            ("changes_requested", "", "要求修改"),
+            ("approved", None, "批准了 PR"),
+            ("commented", "Please revise", "提交了评审意见"),
+            ("commented", " \n\t", None),
+        ):
+            with self.subTest(state=state, body=body):
+                review = format_webhook(
+                    "pull_request_review", {**base, "review": {"state": state, "body": body}}
+                )
+                if expected_event is None:
+                    self.assertIsNone(review)
+                else:
+                    self.assertEqual(review.event, expected_event)
+                    self.assertEqual(review.body, body or "")
 
 
 class GitHubPRPluginTests(unittest.IsolatedAsyncioTestCase):
@@ -159,6 +203,54 @@ class GitHubPRPluginTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(response.status, 401)
         self.context.send_message.assert_not_awaited()
+
+    async def test_image_and_comment_use_one_onebot_message_and_disambiguate_repositories(self):
+        await self.plugin.store.bind("qq", "101", "astrbot/astrbot")
+        await self.plugin.store.bind("qq", "101", "other/astrbot")
+        await self.plugin.store.bind("qq", "202", "astrbot/astrbot")
+        url = "https://github.com/AstrBot/AstrBot/pull/7#discussion_r1"
+        payload = {
+            **self.pull_request_payload(),
+            "action": "created",
+            "comment": {"body": "Consider a rename.", "html_url": url},
+        }
+        body = json.dumps(payload).encode()
+        headers = self.signed_headers(body, event="pull_request_review_comment")
+        with patch(
+            "plugins.astrbot_plugin_github_pr.main.render_label", return_value=b"label"
+        ) as render:
+            response = await self.client.post(WEBHOOK_PATH, data=body, headers=headers)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(
+            [call.args for call in render.call_args_list],
+            [
+                ("评论了代码", "AstrBot/AstrBot#7", "author"),
+                ("评论了代码", "AstrBot#7", "author"),
+            ],
+        )
+
+        bot = Mock(send_group_msg=AsyncMock())
+        chain = self.context.send_message.await_args_list[0].args[1]
+        await AiocqhttpMessageEvent.send_message(bot, chain, is_group=True, session_id="101")
+        bot.send_group_msg.assert_awaited_once()
+        message = bot.send_group_msg.await_args.kwargs["message"]
+        self.assertEqual([segment["type"] for segment in message], ["image", "text"])
+        self.assertEqual(message[1]["data"]["text"], f"Consider a rename.\n{url}")
+
+    async def test_missing_font_preserves_a_plain_text_notification(self):
+        await self.plugin.store.bind("qq", "101", "astrbot/astrbot")
+        body = json.dumps(self.pull_request_payload()).encode()
+        with patch("plugins.astrbot_plugin_github_pr.main.render_label", side_effect=OSError):
+            response = await self.client.post(
+                WEBHOOK_PATH, data=body, headers=self.signed_headers(body)
+            )
+        self.assertEqual(response.status, 200)
+        chain = self.context.send_message.await_args.args[1].chain
+        self.assertEqual(len(chain), 1)
+        self.assertEqual(
+            chain[0].text,
+            "AstrBot#7 · author 已提交\nAdd webhook notices\nhttps://github.com/AstrBot/AstrBot/pull/7",
+        )
 
     async def test_retry_only_resends_failed_targets(self):
         await self.plugin.store.bind("qq", "101", "astrbot/astrbot")
