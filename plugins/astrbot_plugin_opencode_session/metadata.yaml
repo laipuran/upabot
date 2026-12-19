@@ -1,0 +1,6 @@
+name: astrbot_plugin_opencode_session
+display_name: OpenCode Session Header
+desc: 为 opencode Go 的 OpenAI 兼容请求按对话注入稳定的 x-opencode-session 请求头。
+version: v0.1.0
+author: uparupa
+astrbot_version: ">=4.0,<5"
